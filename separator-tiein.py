@@ -12,7 +12,10 @@ Everything that describes one case is in CASE, everything that describes the
 design basis is in BASIS. To run another case on the same vessel, call
 flash() for the new case and utilization() with the geometry from size_vessel().
 """
+import csv
 import numpy as np
+import matplotlib
+matplotlib.use("Agg")   # save figures to file only, no GUI window
 import matplotlib.pyplot as plt
 from scipy.optimize import brentq
 from neqsim import jneqsim
@@ -247,6 +250,80 @@ def report(case, props, geom, U, detail, basis):
     print(f"  Separator:       U = {U_sep:.2f}  ({', '.join(active)})")
 
 
+def write_csv(rows, filename):
+    """Write a list of dicts to a CSV file, one row per dict."""
+    with open(filename, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def case_row(case, props, U, detail, basis):
+    """Phase properties and utilization of one case, in the units printed by report()."""
+    U_sep = max(U.values())
+    active = [k for k, v in U.items() if np.isclose(v, U_sep, atol=0.005)]
+    return {
+        "Case": case["name"],
+        "m_F (t/h)": case["m_F"],
+        "p (bara)": case["p"],
+        "T (degC)": case["T"],
+        "f_P (-)": case["f_P"],
+        "beta (-)": round(props["beta"], 4),
+        "beta_m (-)": round(props["beta_m"], 4),
+        "m_G (t/h)": round(props["m_G"] * 3.6, 2),
+        "Q_G (m3/h)": round(props["Q_G"] * 3600, 1),
+        "rho_G (kg/m3)": round(props["rho_G"], 2),
+        "m_L (t/h)": round(props["m_L"] * 3.6, 2),
+        "Q_L (m3/h)": round(props["Q_L"] * 3600, 2),
+        "rho_L (kg/m3)": round(props["rho_L"], 2),
+        "rho_m (kg/m3)": round(props["rho_m"], 2),
+        "Density term (-)": round(density_term(props), 3),
+        "K_grav,act (m/s)": round(detail["K_grav_act"], 4),
+        "K_grav,max (m/s)": basis["K_grav"],
+        "K_mesh,act (m/s)": round(detail["K_mesh_act"], 4),
+        "K_mesh,max (m/s)": round(detail["K_mesh_lim"], 4),
+        "t_r (s)": round(detail["t_r"], 1),
+        "t_r,min (s)": basis["t_r"],
+        "U gravity section (-)": round(U["Gravity section"], 3),
+        "U mesh pad (-)": round(U["Mesh pad"], 3),
+        "U retention time (-)": round(U["Retention time"], 3),
+        "U separator (-)": round(U_sep, 3),
+        "Active constraint": " and ".join(active),
+    }
+
+
+def geometry_row(geom):
+    """Vessel geometry from size_vessel()."""
+    return {
+        "D (m)": round(geom["D"], 3),
+        "L (m)": round(geom["L"], 3),
+        "L_eff (m)": round(geom["L_eff"], 3),
+        "V_cyl (m3)": round(geom["V_cyl"], 3),
+        "A_G at LAHH (m2)": round(geom["A_G"], 4),
+        "u_G design (m/s)": round(geom["u_G_des"], 4),
+        "u_G allowable design (m/s)": round(geom["u_grav_max_des"], 4),
+        "K_mesh (m/s)": round(geom["K_mesh"], 4),
+        "A_mesh (m2)": round(geom["A_mesh"], 4),
+        "d_in (mm)": round(geom["d_in"] * 1000, 1),
+        "d_out (mm)": round(geom["d_out"] * 1000, 1),
+    }
+
+
+def level_rows(geom):
+    """Liquid levels from size_vessel(), highest first."""
+    rows = []
+    for name in ("LAHH", "LAH", "NLL", "LAL", "LALL"):
+        h = geom["levels"][name]
+        rows.append({
+            "Level": name,
+            "h (mm)": round(h * 1000, 1),
+            "h/D (-)": round(h / geom["D"], 4),
+            "phi (-)": round(phi_from_h(h, geom["D"]), 4),
+            "Set by": geom["set_by"][name],
+        })
+    return rows
+
+
 def plot_utilization(U, filename):
     names, values = list(U.keys()), list(U.values())
     plt.rcParams.update({"font.family": "serif", "mathtext.fontset": "dejavuserif",
@@ -325,9 +402,18 @@ if __name__ == "__main__":
         dict(CASE, name="Aged B", m_F=60.0, p=50.0, f_P=0.79),
     ]
     results = {CASE["name"]: U}
+    rows = [case_row(CASE, props, U, detail, BASIS)]
     for case in AGED:
         props_c = flash(case)
         U_c, detail_c = utilization(geom, props_c, case, BASIS)
         report(case, props_c, geom, U_c, detail_c, BASIS)
         results[case["name"]] = U_c
+        rows.append(case_row(case, props_c, U_c, detail_c, BASIS))
     plot_comparison(results, "utilization_cases")
+
+    # Same data as printed above, saved to CSV
+    write_csv(rows, "results_cases.csv")
+    write_csv([geometry_row(geom)], "results_geometry.csv")
+    write_csv(level_rows(geom), "results_levels.csv")
+    print("\nSaved results_cases.csv, results_geometry.csv and results_levels.csv")
+    
